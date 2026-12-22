@@ -17,7 +17,7 @@ import (
 type fileRow struct {
 	path, before, after, state, detail string
 	size                               int64
-	checked, pending, done             bool
+	checked, pending                   bool
 }
 type options struct {
 	verify, move bool
@@ -63,7 +63,7 @@ func (r *fileRow) process(o options) {
 			r.detail = err.Error()
 			return
 		}
-		r.done = true
+
 	}
 	if o.move {
 		dst, err := moveFile(r.path)
