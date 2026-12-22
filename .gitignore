@@ -1,0 +1,6 @@
+*.exe
+*.exe~
+*.tmp
+*.log
+/dist/
+/.cache/
