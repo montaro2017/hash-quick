@@ -37,7 +37,7 @@ func main() {
 	a.list.SelectionTextColor = ui.Hex("#102941")
 	mygo.App.WhenReady(func() {
 		a.win = mygo.NewWindow(mygo.WindowOptions{Title: "HashQuick", Width: 1100, Height: 700, MinWidth: 900, MinHeight: 420, Content: ui.View(a.view)})
-		a.load(nil, true)
+		a.load(nil, a.dir, true)
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
@@ -46,7 +46,16 @@ func main() {
 
 func (a *app) busy() bool { return a.loading || a.stop != nil }
 
-func (a *app) pick(directory bool) {
+type pickMode int
+
+const (
+	pickFiles pickMode = iota
+	appendDirectory
+	switchDirectory
+)
+
+func (a *app) pick(mode pickMode) {
+	directory := mode != pickFiles
 	if a.busy() {
 		return
 	}
@@ -62,73 +71,36 @@ func (a *app) pick(directory bool) {
 			if len(paths) == 0 {
 				return
 			}
-			if directory {
+			switch mode {
+			case appendDirectory:
+				a.load(nil, paths[0], false)
+			case switchDirectory:
 				a.dir = paths[0]
 				a.files = nil
 				a.selected.Clear()
-				a.load(nil, true)
-			} else {
-				a.load(paths, false)
+				a.load(nil, a.dir, true)
+			default:
+				a.load(paths, "", false)
 			}
 		})
 	}()
 }
 
-func (a *app) load(paths []string, refresh bool) {
+func (a *app) load(paths []string, dir string, refresh bool) {
 	if a.busy() {
 		return
 	}
 	a.loading = true
-	dir := a.dir
+
 	current := slices.Clone(a.files)
 	go func() {
-		var rows []*fileRow
-		seen := map[string]bool{}
-		key := func(path string) string { return strings.ToLower(filepath.Clean(path)) }
-		var message string
-		if refresh {
-			entries, err := os.ReadDir(dir)
-			if err != nil {
-				message = err.Error()
-			}
-			for _, e := range entries {
-				if !e.IsDir() && e.Type()&os.ModeSymlink == 0 {
-					paths = append(paths, filepath.Join(dir, e.Name()))
-				}
-			}
-		}
-		sizes := make(map[*fileRow]int64)
-		for _, r := range current {
-			if refresh {
-				st, err := os.Lstat(r.path)
-				if os.IsNotExist(err) || (err == nil && !st.Mode().IsRegular()) {
-					continue
-				}
-				if err == nil {
-					sizes[r] = st.Size()
-				}
-			}
-			seen[key(r.path)] = true
-			rows = append(rows, r)
-		}
-		for _, path := range paths {
-			path, err := filepath.Abs(path)
-			if err != nil || format(path) == "" || seen[key(path)] {
-				continue
-			}
-			info, err := os.Lstat(path)
-			if err != nil || !info.Mode().IsRegular() {
-				continue
-			}
-			rows = append(rows, &fileRow{path: path, size: info.Size(), state: "等待", checked: true})
-			seen[key(path)] = true
-		}
+		rows, seen, sizes, message := collectRows(current, paths, dir, refresh)
 		a.win.Update(func() {
 			for r, size := range sizes {
 				r.size = size
 			}
 			for _, r := range current {
-				if !seen[key(r.path)] {
+				if !seen[strings.ToLower(filepath.Clean(r.path))] {
 					a.selected.Remove(r)
 				}
 			}
@@ -137,6 +109,55 @@ func (a *app) load(paths []string, refresh bool) {
 			a.loading = false
 		})
 	}()
+}
+
+func collectRows(current []*fileRow, paths []string, dir string, refresh bool) ([]*fileRow, map[string]bool, map[*fileRow]int64, string) {
+	var rows []*fileRow
+	seen := map[string]bool{}
+	key := func(path string) string { return strings.ToLower(filepath.Clean(path)) }
+	var message string
+	if dir != "" {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			message = err.Error()
+		}
+		for _, e := range entries {
+			if !e.IsDir() && e.Type()&os.ModeSymlink == 0 {
+				paths = append(paths, filepath.Join(dir, e.Name()))
+			}
+		}
+	}
+	sizes := make(map[*fileRow]int64)
+	for _, r := range current {
+		if refresh {
+			st, err := os.Lstat(r.path)
+			if os.IsNotExist(err) || (err == nil && !st.Mode().IsRegular()) {
+				continue
+			}
+			if err == nil {
+				sizes[r] = st.Size()
+			}
+		}
+		seen[key(r.path)] = true
+		rows = append(rows, r)
+	}
+	for _, path := range paths {
+		path, err := filepath.Abs(path)
+		if err != nil || format(path) == "" || seen[key(path)] {
+			continue
+		}
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		rows = append(rows, &fileRow{path: path, size: info.Size(), state: "等待", checked: true})
+		seen[key(path)] = true
+	}
+
+	if dir != "" && !refresh && message == "" {
+		message = fmt.Sprintf("已添加 %d 个文件", len(rows)-len(current))
+	}
+	return rows, seen, sizes, message
 }
 
 func (a *app) remove() {
@@ -305,13 +326,16 @@ func (a *app) view(c *ui.Context) {
 	busy := a.busy()
 	root := ui.Column(c).Fill()
 	if paths := root.DroppedFiles(); len(paths) > 0 && !busy {
-		a.load(slices.Clone(paths), false)
+		a.load(slices.Clone(paths), "", false)
 	}
 	root.Children(func() {
 		ui.Row(c).Height(54).PaddingX(12).Gap(8).AlignItems(ui.Center).Children(func() {
 			button := func(name string, disabled bool) bool { return ui.Button(c, name).Disabled(busy || disabled).Clicked() }
 			if button("添加文件", false) {
-				a.pick(false)
+				a.pick(pickFiles)
+			}
+			if button("添加目录", false) {
+				a.pick(appendDirectory)
 			}
 			if button("移除选中行", a.selected.Len() == 0) {
 				a.remove()
@@ -327,11 +351,11 @@ func (a *app) view(c *ui.Context) {
 				a.check(0)
 			}
 			if button("刷新", false) {
-				a.load(nil, true)
+				a.load(nil, a.dir, true)
 			}
 			ui.Text(c, a.dir).Grow(1).Basis(0).MinWidth(0).SingleLine().Tooltip(a.dir).TextColor(c.Theme().TextMuted)
 			if button("选择目录", false) {
-				a.pick(true)
+				a.pick(switchDirectory)
 			}
 		})
 		n := 0

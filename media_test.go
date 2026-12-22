@@ -223,3 +223,34 @@ func TestMalformed(t *testing.T) {
 		}
 	}
 }
+
+func TestAppendDirectory(t *testing.T) {
+	dir := t.TempDir()
+	must(t, os.Mkdir(filepath.Join(dir, "子目录"), 0755))
+	for _, name := range []string{"已有.JPG", "视频.MP4", "照片.png", "说明.txt", "子目录/忽略.jpg"} {
+		must(t, os.WriteFile(filepath.Join(dir, name), nil, 0600))
+	}
+	old := &fileRow{path: filepath.Join(dir, "已有.JPG")}
+	other := &fileRow{path: filepath.Join(t.TempDir(), "照片.png"), checked: true}
+	rows, _, _, msg := collectRows([]*fileRow{old, other}, nil, dir, false)
+	if len(rows) != 4 || rows[0] != old || rows[1] != other || old.checked || msg != "已添加 2 个文件" {
+		t.Fatal(rows, msg)
+	}
+	for _, r := range rows[2:] {
+		if !r.checked || filepath.Dir(r.path) != dir || format(r.path) == "" {
+			t.Fatal(r)
+		}
+	}
+	rows, _, _, msg = collectRows(rows, nil, dir, false)
+	if len(rows) != 4 || msg != "已添加 0 个文件" {
+		t.Fatal(rows, msg)
+	}
+	a := &app{files: rows}
+	tt := ui.NewTester(a.view, 900, 420)
+	tt.Frame()
+	for _, label := range []string{"添加目录", "选择目录", "移除选中行"} {
+		if !tt.HasText(label) {
+			t.Fatal(tt.Texts())
+		}
+	}
+}
