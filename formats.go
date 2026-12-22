@@ -19,6 +19,8 @@ func format(path string) string { return formats[strings.ToLower(filepath.Ext(pa
 // Only add formats here after playback and round-trip checks on disposable samples.
 func verified(kind string) bool {
 	switch kind {
+	case "JPEG", "PNG", "GIF", "WebP", "MP4", "M4V", "MOV", "AVI", "MKV", "WebM":
+		return true
 	default:
 		return false
 	}
@@ -30,9 +32,11 @@ var le = binary.LittleEndian
 
 // A patch replaces a short trailer or appends a chunk. RIFF also needs a size fixup.
 type patch struct {
-	offset    int64
-	old, data []byte
-	riff      bool
+	offset           int64
+	old, data        []byte
+	riff             bool
+	sizeAt           int64
+	oldSize, newSize []byte
 }
 
 func inspect(f *os.File, n int64, kind string) (patch, error) {
@@ -157,6 +161,17 @@ func inspect(f *os.File, n int64, kind string) (patch, error) {
 			return p, invalid
 		}
 		p.data = append([]byte{0xec, 0xa0}, payload...)
+		// Preserve the VINT width so existing cue offsets stay valid.
+		limit := int64(1) << (7 * w)
+		if s != limit-1 {
+			next := s + int64(len(p.data))
+			if next >= limit-1 {
+				return p, invalid
+			}
+			p.sizeAt = pos + 4
+			p.oldSize = seg[4 : 4+w]
+			p.newSize = be.AppendUint64(nil, uint64(limit|next))[8-w:]
+		}
 	default:
 		return p, invalid
 	}
@@ -195,6 +210,14 @@ func (p patch) apply(f *os.File, undo bool) error {
 	}
 	if p.riff && (err == nil || undo) {
 		_, e := f.WriteAt(le.AppendUint32(nil, uint32(end-8)), 4)
+		err = errors.Join(err, e)
+	}
+	if p.sizeAt != 0 && (err == nil || undo) {
+		size := p.newSize
+		if undo {
+			size = p.oldSize
+		}
+		_, e := f.WriteAt(size, p.sizeAt)
 		err = errors.Join(err, e)
 	}
 	return errors.Join(err, f.Sync())

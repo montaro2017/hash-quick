@@ -353,11 +353,11 @@ func (a *app) view(c *ui.Context) {
 		} else {
 			list := ui.List(c, &a.list, len(a.files), func(i int) { a.line(c, a.files[i], 0) }).Grow(1).Basis(0)
 			if !a.busy() && list.Shortcut(0, ui.KeyDelete) {
-				a.win.Update(a.remove)
+				a.remove()
 			}
 		}
 		ui.Row(c).Height(30).AlignItems(ui.Center).Gap(12).PaddingX(14).Children(func() {
-			ui.Text(c, "待验证版 · 未验证格式禁止写入，启用后将直接修改原件").FontSize(12).TextColor(c.Theme().TextMuted)
+			ui.Text(c, "处理将直接修改原件，不保留副本。请先备份重要文件。").FontSize(12).TextColor(c.Theme().TextMuted)
 			ui.Text(c, a.message).Grow(1).SingleLine().Tooltip(a.message).FontSize(12)
 		})
 		ui.Row(c).Height(60).BorderColor(c.Theme().Border).BorderWidth(1, 0, 0, 0).PaddingX(14).Gap(16).AlignItems(ui.Center).Children(func() {

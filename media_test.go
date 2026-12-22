@@ -1,0 +1,225 @@
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"fmt"
+	"github.com/egoist/mygo/ui"
+	"image"
+	"image/png"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func must(t *testing.T, e error) {
+	t.Helper()
+	if e != nil {
+		t.Fatal(e)
+	}
+}
+func readBytes(t *testing.T, path string) []byte {
+	t.Helper()
+	b, e := os.ReadFile(path)
+	must(t, e)
+	return b
+}
+
+func TestMedia(t *testing.T) {
+	ff := os.Getenv("HQ_FFMPEG")
+	if ff == "" {
+		t.Skip("set HQ_FFMPEG for generated media tests")
+	}
+	for _, ext := range strings.Fields("jpg jpeg png gif webp mp4 mov m4v avi mkv webm") {
+		t.Run(ext, func(t *testing.T) {
+			run := func(args ...string) string {
+				cmd := exec.Command(ff, append([]string{"-nostdin", "-loglevel", "error", "-xerror"}, args...)...)
+				out, e := cmd.CombinedOutput()
+				if e != nil {
+					t.Fatalf("%v %s %v", e, out, args)
+				}
+				return string(out)
+			}
+			dir := t.TempDir()
+			p := filepath.Join(dir, "中文 样本."+ext)
+			args := []string{"-f", "lavfi", "-i", "testsrc2=size=160x120:rate=10:duration=2"}
+			video := !slicesContainsImage(ext)
+			if video {
+				codec, audio := "libx264", "aac"
+				if ext == "webm" {
+					codec, audio = "libvpx", "libvorbis"
+				}
+				if ext == "avi" {
+					codec, audio = "mpeg4", "pcm_s16le"
+				}
+				args = append(args, "-f", "lavfi", "-i", "sine=frequency=400:duration=2", "-c:v", codec, "-c:a", audio, "-threads", "1")
+				if ext == "m4v" {
+					args = append(args, "-f", "mp4")
+				}
+			} else if ext != "gif" {
+				args = append(args, "-frames:v", "1")
+			}
+			run(append(args, p)...)
+			decode := func(path string) string {
+				out := run("-i", path, "-map", "0:v", "-f", "framemd5", "-")
+				if !strings.Contains(out, "0,") {
+					t.Fatal("no frames")
+				}
+				if video {
+					for _, stream := range []string{"0:a", "0:v"} {
+						part := run("-ss", "1", "-i", path, "-map", stream, "-f", "framemd5", "-")
+						if !strings.Contains(part, "0,") {
+							t.Fatal("empty seek")
+						}
+						out += part
+					}
+					out += run("-i", path, "-map", "0:a", "-f", "framemd5", "-")
+				}
+				return out
+			}
+			before := readBytes(t, p)
+			f, err := openExclusive(p)
+			must(t, err)
+			edit, err := inspect(f, int64(len(before)), format(p))
+			must(t, err)
+			must(t, edit.apply(f, false))
+			must(t, edit.apply(f, true))
+			must(t, f.Close())
+			if !bytes.Equal(before, readBytes(t, p)) {
+				t.Fatal("rollback mismatch")
+			}
+			decoded := decode(p)
+			r := fileRow{path: p, size: int64(len(before)), checked: true}
+			r.process(options{verify: true, move: true, algorithm: "SHA-256"})
+			if r.state != "成功" || filepath.Dir(r.path) != filepath.Join(dir, "已处理") {
+				t.Fatalf("%+v", r)
+			}
+			if !bytes.Equal([]byte(decoded), []byte(decode(r.path))) {
+				t.Fatal("decoded content differs")
+			}
+			after := readBytes(t, r.path)
+			if r.before == r.after || r.before != fmt.Sprintf("%x", sha256.Sum256(before)) || r.after != fmt.Sprintf("%x", sha256.Sum256(after)) {
+				t.Fatal("bad digest")
+			}
+			r.process(options{})
+			if r.state != "成功" || r.before != "" || r.after != "" || bytes.Equal(after, readBytes(t, r.path)) || decode(r.path) != decoded {
+				t.Fatalf("fast mode %+v", r)
+			}
+		})
+	}
+}
+func slicesContainsImage(ext string) bool {
+	return ext == "jpg" || ext == "jpeg" || ext == "png" || ext == "webp" || ext == "gif"
+}
+
+func TestList(t *testing.T) {
+	a := &app{}
+	a.list.Selection = &a.selected
+	a.list.Key = func(i int) any { return a.files[i] }
+	for _, s := range []string{"A.jpg", "B.jpg", "C.jpg"} {
+		a.files = append(a.files, &fileRow{path: s, checked: true})
+	}
+	tt := ui.NewTester(a.view, 1100, 700)
+	tt.Frame()
+	tt.ClickAt(20, 72)
+	if a.files[0].checked || a.files[1].checked || a.files[2].checked {
+		t.Fatal("header off")
+	}
+	tt.ClickAt(20, 72)
+	if !a.files[0].checked || !a.files[1].checked || !a.files[2].checked {
+		t.Fatal("header on")
+	}
+	tt.ClickAt(20, 109)
+	if a.files[0].checked || a.selected.Len() != 0 {
+		t.Fatal("checkbox changed selection")
+	}
+	tt.ClickAt(20, 109)
+	must(t, tt.Click("B.jpg"))
+	if !a.selected.Has(a.files[1]) || !a.files[1].checked {
+		t.Fatal("row selection", tt.Texts())
+	}
+	must(t, tt.Click("移除选中行"))
+	if len(a.files) != 2 || a.files[1].path != "C.jpg" || a.selected.Len() != 0 {
+		t.Fatal("remove")
+	}
+	must(t, tt.Click("反选"))
+	if a.files[0].checked || a.files[1].checked {
+		t.Fatal("invert")
+	}
+	must(t, tt.Click("全选"))
+	if !a.files[0].checked || !a.files[1].checked {
+		t.Fatal("select all")
+	}
+	must(t, tt.Click("A.jpg"))
+	tt.Key(0, ui.KeyDelete)
+	if len(a.files) != 1 || a.files[0].path != "C.jpg" {
+		t.Fatal("Delete")
+	}
+}
+
+func TestFailures(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "素材.png")
+	f, e := os.Create(path)
+	must(t, e)
+	must(t, png.Encode(f, image.NewRGBA(image.Rect(0, 0, 8, 8))))
+	must(t, f.Close())
+	orig := readBytes(t, path)
+	row := fileRow{path: path, size: int64(len(orig)), checked: true}
+	opts := options{verify: true, move: true, algorithm: "MD5"}
+	locked, e := openExclusive(path)
+	must(t, e)
+	row.process(opts)
+	must(t, locked.Close())
+	if row.state != "跳过" {
+		t.Fatal("locked", row)
+	}
+	must(t, os.Chmod(path, 0444))
+	row.process(opts)
+	must(t, os.Chmod(path, 0644))
+	if row.state != "跳过" || !bytes.Equal(orig, readBytes(t, path)) {
+		t.Fatal("readonly", row)
+	}
+	out := filepath.Join(dir, "已处理")
+	must(t, os.WriteFile(out, []byte("blocked"), 0600))
+	row.process(opts)
+	after := readBytes(t, path)
+	if !row.pending || len(row.before) != 32 || row.before == row.after {
+		t.Fatal("expected pending", row)
+	}
+	must(t, os.Remove(out))
+	changed := row
+	changed.path = filepath.Join(dir, "replacement.png")
+	must(t, os.WriteFile(changed.path, after, 0600))
+	changed.process(opts)
+	if !changed.pending || !bytes.Equal(after, readBytes(t, changed.path)) {
+		t.Fatal("moved replacement")
+	}
+	must(t, os.Mkdir(out, 0755))
+	taken := filepath.Join(out, "素材.png")
+	must(t, os.WriteFile(taken, orig, 0600))
+	row.process(opts)
+	if row.state != "成功" || filepath.Base(row.path) != "素材 (1).png" || !bytes.Equal(after, readBytes(t, row.path)) || !bytes.Equal(orig, readBytes(t, taken)) {
+		t.Fatal("retry", row)
+	}
+	row.process(options{verify: true, algorithm: "SHA-1"})
+	if len(row.after) != 40 || row.before == row.after {
+		t.Fatal("SHA-1", row)
+	}
+}
+
+func TestMalformed(t *testing.T) {
+	dir := t.TempDir()
+	for ext := range formats {
+		p := filepath.Join(dir, "bad"+ext)
+		bad := []byte("not a valid media file")
+		must(t, os.WriteFile(p, bad, 0600))
+		r := fileRow{path: p, size: int64(len(bad))}
+		r.process(options{move: true})
+		if r.state != "跳过" || !bytes.Equal(bad, readBytes(t, p)) {
+			t.Fatal(r)
+		}
+	}
+}

@@ -18,6 +18,7 @@ type fileRow struct {
 	path, before, after, state, detail string
 	size                               int64
 	checked, pending                   bool
+	modified                           os.FileInfo
 }
 type options struct {
 	verify, move bool
@@ -66,6 +67,13 @@ func (r *fileRow) process(o options) {
 
 	}
 	if o.move {
+		now, statErr := os.Lstat(r.path)
+		if statErr != nil || r.modified == nil || !os.SameFile(now, r.modified) || now.Size() != r.modified.Size() || !now.ModTime().Equal(r.modified.ModTime()) {
+			r.pending = true
+			r.state = "待移动"
+			r.detail = "原文件已变化或不可访问，已停止移动"
+			return
+		}
 		dst, err := moveFile(r.path)
 		if err != nil {
 			r.pending = true
@@ -77,6 +85,7 @@ func (r *fileRow) process(o options) {
 		r.pending = false
 	}
 	r.state = "成功"
+	r.modified = nil
 	r.detail = ""
 	r.checked = false
 }
@@ -128,6 +137,10 @@ func (r *fileRow) modify(o options) (err error) {
 		return err
 	}
 	r.size = p.offset + int64(len(p.data))
+	r.modified, err = f.Stat()
+	if err != nil {
+		return errors.Join(err, p.apply(f, true))
+	}
 	return nil
 }
 
