@@ -264,3 +264,19 @@ func TestAppendDirectory(t *testing.T) {
 	_, err := os.Stat(old.path)
 	must(t, err)
 }
+
+func TestMixedDrop(t *testing.T) {
+	a, b := t.TempDir(), t.TempDir()
+	nested := filepath.Join(a, "下级.jpg")
+	must(t, os.Mkdir(nested, 0755))
+	first, second := filepath.Join(a, "同名.jpg"), filepath.Join(b, "同名.jpg")
+	video := filepath.Join(t.TempDir(), "视频.mp4")
+	for _, p := range []string{first, second, video, filepath.Join(nested, "忽略.png"), filepath.Join(b, "说明.txt")} {
+		must(t, os.WriteFile(p, nil, 0600))
+	}
+	old := &fileRow{path: first}
+	rows, _, _, msg := collectRows([]*fileRow{old}, []string{a, video, b, b, second}, "", false)
+	if len(rows) != 3 || rows[0] != old || old.checked || rows[1].path != video || rows[2].path != second || !rows[1].checked || !rows[2].checked || msg != "已添加 2 个文件" {
+		t.Fatal(rows, msg)
+	}
+}

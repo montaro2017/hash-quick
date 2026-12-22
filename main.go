@@ -110,17 +110,6 @@ func collectRows(current []*fileRow, paths []string, dir string, refresh bool) (
 	seen := map[string]bool{}
 	key := func(path string) string { return strings.ToLower(filepath.Clean(path)) }
 	var message string
-	if dir != "" {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			message = err.Error()
-		}
-		for _, e := range entries {
-			if !e.IsDir() && e.Type()&os.ModeSymlink == 0 {
-				paths = append(paths, filepath.Join(dir, e.Name()))
-			}
-		}
-	}
 	sizes := make(map[*fileRow]int64)
 	for _, r := range current {
 		if refresh {
@@ -135,20 +124,53 @@ func collectRows(current []*fileRow, paths []string, dir string, refresh bool) (
 		seen[key(r.path)] = true
 		rows = append(rows, r)
 	}
-	for _, path := range paths {
-		path, err := filepath.Abs(path)
-		if err != nil || format(path) == "" || seen[key(path)] {
-			continue
-		}
-		info, err := os.Lstat(path)
-		if err != nil || !info.Mode().IsRegular() {
-			continue
+	addFile := func(path string, info os.FileInfo) {
+		if format(path) == "" || seen[key(path)] || !info.Mode().IsRegular() {
+			return
 		}
 		rows = append(rows, &fileRow{path: path, size: info.Size(), state: "等待", checked: true})
 		seen[key(path)] = true
 	}
 
-	if dir != "" && !refresh && message == "" {
+	if dir != "" {
+		paths = append(paths, dir)
+	}
+	scanned := make(map[string]bool)
+	for _, input := range paths {
+		path, err := filepath.Abs(input)
+		if err != nil {
+			message = err.Error()
+			continue
+		}
+		if seen[key(path)] || scanned[key(path)] {
+			continue
+		}
+		info, err := os.Lstat(path)
+		if err != nil {
+			message = err.Error()
+			continue
+		}
+		if !info.IsDir() {
+			addFile(path, info)
+			continue
+		}
+		scanned[key(path)] = true
+		entries, err := os.ReadDir(path)
+		if err != nil {
+			message = err.Error()
+		}
+		// Only explicit inputs can expand into a directory listing.
+		for _, entry := range entries {
+			if !entry.Type().IsRegular() || format(entry.Name()) == "" {
+				continue
+			}
+			child := filepath.Join(path, entry.Name())
+			if st, err := os.Lstat(child); err == nil {
+				addFile(child, st)
+			}
+		}
+	}
+	if len(scanned) > 0 && !refresh && message == "" {
 		message = fmt.Sprintf("已添加 %d 个文件", len(rows)-len(current))
 	}
 	return rows, seen, sizes, message
@@ -363,7 +385,7 @@ func (a *app) view(c *ui.Context) {
 		a.line(c, nil, n)
 		if len(a.files) == 0 {
 			ui.Column(c).Grow(1).Center().Gap(8).Children(func() {
-				title := "拖入图片或视频，或点击「添加文件」"
+				title := "拖入图片、视频或目录"
 				if a.loading {
 					title = "正在读取文件…"
 				}
