@@ -1,0 +1,30 @@
+name: Build HashQuick
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows x64
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Run Go tests
+        run: go test ./...
+      - name: Build portable executable
+        run: go build -trimpath -ldflags="-H=windowsgui -s -w" -o dist/HashQuick.exe .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HashQuick-${{ github.ref_name }}-windows-amd64
+          path: dist/HashQuick.exe
+          if-no-files-found: error
