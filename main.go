@@ -51,7 +51,6 @@ type pickMode int
 const (
 	pickFiles pickMode = iota
 	appendDirectory
-	switchDirectory
 )
 
 func (a *app) pick(mode pickMode) {
@@ -74,11 +73,6 @@ func (a *app) pick(mode pickMode) {
 			switch mode {
 			case appendDirectory:
 				a.load(nil, paths[0], false)
-			case switchDirectory:
-				a.dir = paths[0]
-				a.files = nil
-				a.selected.Clear()
-				a.load(nil, a.dir, true)
 			default:
 				a.load(paths, "", false)
 			}
@@ -341,6 +335,12 @@ func (a *app) view(c *ui.Context) {
 				a.remove()
 			}
 			empty := len(a.files) == 0
+			if button("清空", empty) {
+				a.files = nil
+				a.selected.Clear()
+				a.message = ""
+				empty = true
+			}
 			if button("全选", empty) {
 				a.check(1)
 			}
@@ -352,10 +352,6 @@ func (a *app) view(c *ui.Context) {
 			}
 			if button("刷新", false) {
 				a.load(nil, a.dir, true)
-			}
-			ui.Text(c, a.dir).Grow(1).Basis(0).MinWidth(0).SingleLine().Tooltip(a.dir).TextColor(c.Theme().TextMuted)
-			if button("选择目录", false) {
-				a.pick(switchDirectory)
 			}
 		})
 		n := 0

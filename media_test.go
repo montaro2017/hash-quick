@@ -245,12 +245,22 @@ func TestAppendDirectory(t *testing.T) {
 	if len(rows) != 4 || msg != "已添加 0 个文件" {
 		t.Fatal(rows, msg)
 	}
-	a := &app{files: rows}
+	a := &app{files: rows, dir: dir}
 	tt := ui.NewTester(a.view, 900, 420)
 	tt.Frame()
-	for _, label := range []string{"添加目录", "选择目录", "移除选中行"} {
+	for _, label := range []string{"添加目录", "清空", "移除选中行"} {
 		if !tt.HasText(label) {
 			t.Fatal(tt.Texts())
 		}
 	}
+	if tt.HasText(dir) || tt.HasText("选择目录") {
+		t.Fatal(tt.Texts())
+	}
+	a.selected.Add(old)
+	must(t, tt.Click("清空"))
+	if len(a.files) != 0 || a.selected.Len() != 0 {
+		t.Fatal("list not cleared")
+	}
+	_, err := os.Stat(old.path)
+	must(t, err)
 }
