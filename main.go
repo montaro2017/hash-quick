@@ -30,7 +30,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	a := &app{dir: filepath.Dir(exe), opts: options{move: true, algorithm: "MD5"}}
+	a := &app{dir: filepath.Dir(exe), opts: options{verify: true, algorithm: "MD5"}}
 	a.list.Selection = &a.selected
 	a.list.Key = func(i int) any { return a.files[i] }
 	a.list.SelectionColor = ui.Hex("#d7eaff")
