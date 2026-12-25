@@ -1,4 +1,4 @@
-name: Build HashQuick
+name: Build and release HashQuick
 
 on:
   push:
@@ -13,8 +13,12 @@ jobs:
     name: Windows x64
     runs-on: windows-latest
     timeout-minutes: 20
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -23,8 +27,12 @@ jobs:
         run: go test ./...
       - name: Build portable executable
         run: go build -trimpath -ldflags="-H=windowsgui -s -w" -o dist/HashQuick.exe .
-      - uses: actions/upload-artifact@v4
-        with:
-          name: HashQuick-${{ github.ref_name }}-windows-amd64
-          path: dist/HashQuick.exe
-          if-no-files-found: error
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $archive = "dist/HashQuick-windows-amd64.zip"
+          Compress-Archive -LiteralPath dist/HashQuick.exe -DestinationPath $archive -Force
+          gh release create $tag $archive --repo $env:GITHUB_REPOSITORY --verify-tag --title "HashQuick $tag" --notes-from-tag
