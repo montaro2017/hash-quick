@@ -37,7 +37,7 @@ func main() {
 	a.list.SelectionTextColor = ui.Hex("#102941")
 	mygo.App.WhenReady(func() {
 		a.win = mygo.NewWindow(mygo.WindowOptions{Title: "HashQuick", Width: 1100, Height: 700, MinWidth: 900, MinHeight: 420, Content: ui.View(a.view)})
-		a.load(nil, a.dir, true)
+		a.load([]string{a.dir})
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
@@ -72,15 +72,15 @@ func (a *app) pick(mode pickMode) {
 			}
 			switch mode {
 			case appendDirectory:
-				a.load(nil, paths[0], false)
+				a.load(paths[:1])
 			default:
-				a.load(paths, "", false)
+				a.load(paths)
 			}
 		})
 	}()
 }
 
-func (a *app) load(paths []string, dir string, refresh bool) {
+func (a *app) load(paths []string) {
 	if a.busy() {
 		return
 	}
@@ -88,16 +88,8 @@ func (a *app) load(paths []string, dir string, refresh bool) {
 
 	current := slices.Clone(a.files)
 	go func() {
-		rows, seen, sizes, message := collectRows(current, paths, dir, refresh)
+		rows, message := collectRows(current, paths)
 		a.win.Update(func() {
-			for r, size := range sizes {
-				r.size = size
-			}
-			for _, r := range current {
-				if !seen[strings.ToLower(filepath.Clean(r.path))] {
-					a.selected.Remove(r)
-				}
-			}
 			a.files = rows
 			a.message = message
 			a.loading = false
@@ -105,22 +97,12 @@ func (a *app) load(paths []string, dir string, refresh bool) {
 	}()
 }
 
-func collectRows(current []*fileRow, paths []string, dir string, refresh bool) ([]*fileRow, map[string]bool, map[*fileRow]int64, string) {
+func collectRows(current []*fileRow, paths []string) ([]*fileRow, string) {
 	var rows []*fileRow
 	seen := map[string]bool{}
 	key := func(path string) string { return strings.ToLower(filepath.Clean(path)) }
 	var message string
-	sizes := make(map[*fileRow]int64)
 	for _, r := range current {
-		if refresh {
-			st, err := os.Lstat(r.path)
-			if os.IsNotExist(err) || (err == nil && !st.Mode().IsRegular()) {
-				continue
-			}
-			if err == nil {
-				sizes[r] = st.Size()
-			}
-		}
 		seen[key(r.path)] = true
 		rows = append(rows, r)
 	}
@@ -132,9 +114,6 @@ func collectRows(current []*fileRow, paths []string, dir string, refresh bool) (
 		seen[key(path)] = true
 	}
 
-	if dir != "" {
-		paths = append(paths, dir)
-	}
 	scanned := make(map[string]bool)
 	for _, input := range paths {
 		path, err := filepath.Abs(input)
@@ -170,10 +149,7 @@ func collectRows(current []*fileRow, paths []string, dir string, refresh bool) (
 			}
 		}
 	}
-	if len(scanned) > 0 && !refresh && message == "" {
-		message = fmt.Sprintf("已添加 %d 个文件", len(rows)-len(current))
-	}
-	return rows, seen, sizes, message
+	return rows, message
 }
 
 func (a *app) remove() {
@@ -182,11 +158,6 @@ func (a *app) remove() {
 	}
 	a.files = slices.DeleteFunc(a.files, a.selected.Has)
 	a.selected.Clear()
-}
-func (a *app) check(mode int) {
-	for _, r := range a.files {
-		r.checked = mode == 1 || mode < 0 && !r.checked
-	}
 }
 func (a *app) start() {
 	if a.busy() {
@@ -204,12 +175,10 @@ func (a *app) start() {
 	ctx, cancel := context.WithCancel(context.Background())
 	a.stop = cancel
 	opts := a.opts
-	a.message = "正在处理…"
+	a.message = ""
 	go func() {
 		defer cancel()
-		start := time.Now()
-		ok, fail, skip := 0, 0, 0
-		last := start
+		last := time.Now()
 		type result struct {
 			row   *fileRow
 			value fileRow
@@ -218,15 +187,10 @@ func (a *app) start() {
 		flush := func(final bool) {
 			changes := batch
 			batch = nil
-			msg := fmt.Sprintf("%d/%d   成功 %d   失败 %d   跳过 %d   %.1f 秒", ok+fail+skip, len(tasks), ok, fail, skip, time.Since(start).Seconds())
-			if final && ctx.Err() != nil {
-				msg = "已停止  " + msg
-			}
 			a.win.Update(func() {
 				for _, change := range changes {
 					*change.row = change.value
 				}
-				a.message = msg
 				if final {
 					a.stop = nil
 				}
@@ -238,14 +202,6 @@ func (a *app) start() {
 			}
 			v := *r
 			v.process(opts)
-			switch v.state {
-			case "成功":
-				ok++
-			case "跳过":
-				skip++
-			default:
-				fail++
-			}
 			batch = append(batch, result{r, v})
 			if time.Since(last) > 80*time.Millisecond {
 				flush(false)
@@ -304,10 +260,8 @@ func (a *app) line(c *ui.Context, r *fileRow, count int) {
 				}
 			}
 			if ui.CheckboxState(c, &state, "").Width(26).Disabled(a.busy() || len(a.files) == 0).Changed() {
-				if count < len(a.files) {
-					a.check(1)
-				} else {
-					a.check(0)
+				for _, row := range a.files {
+					row.checked = count < len(a.files)
 				}
 			}
 			cell("文件名", "", -1.4)
@@ -342,7 +296,7 @@ func (a *app) view(c *ui.Context) {
 	busy := a.busy()
 	root := ui.Column(c).Fill()
 	if paths := root.DroppedFiles(); len(paths) > 0 && !busy {
-		a.load(slices.Clone(paths), "", false)
+		a.load(slices.Clone(paths))
 	}
 	root.Children(func() {
 		ui.Row(c).Height(54).PaddingX(12).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -356,24 +310,10 @@ func (a *app) view(c *ui.Context) {
 			if button("移除选中行", a.selected.Len() == 0) {
 				a.remove()
 			}
-			empty := len(a.files) == 0
-			if button("清空", empty) {
+			if button("清空", len(a.files) == 0) {
 				a.files = nil
 				a.selected.Clear()
 				a.message = ""
-				empty = true
-			}
-			if button("全选", empty) {
-				a.check(1)
-			}
-			if button("反选", empty) {
-				a.check(-1)
-			}
-			if button("取消全选", empty) {
-				a.check(0)
-			}
-			if button("刷新", false) {
-				a.load(nil, a.dir, true)
 			}
 		})
 		n := 0
@@ -394,20 +334,24 @@ func (a *app) view(c *ui.Context) {
 			})
 		} else {
 			list := ui.List(c, &a.list, len(a.files), func(i int) { a.line(c, a.files[i], 0) }).Grow(1).Basis(0)
+			if !a.busy() && list.Shortcut(0, ui.KeySpace) && !c.ShortcutRepeated() {
+				for row := range a.selected.All() {
+					row.checked = !row.checked
+				}
+			}
 			if !a.busy() && list.Shortcut(0, ui.KeyDelete) {
 				a.remove()
 			}
 		}
-		ui.Row(c).Height(30).AlignItems(ui.Center).Gap(12).PaddingX(14).Children(func() {
-			ui.Text(c, "处理将直接修改原件，不保留副本。请先备份重要文件。").FontSize(12).TextColor(c.Theme().TextMuted)
-			ui.Text(c, a.message).Grow(1).SingleLine().Tooltip(a.message).FontSize(12)
-		})
+		if a.message != "" {
+			ui.Row(c).Height(30).AlignItems(ui.Center).PaddingX(14).Children(func() {
+				ui.Text(c, a.message).Grow(1).SingleLine().Tooltip(a.message).FontSize(12)
+			})
+		}
 		ui.Row(c).Height(60).BorderColor(c.Theme().Border).BorderWidth(1, 0, 0, 0).PaddingX(14).Gap(16).AlignItems(ui.Center).Children(func() {
 			ui.Textf(c, "已勾选 %d / %d", n, len(a.files)).Grow(1)
 			ui.Checkbox(c, &a.opts.verify, "计算哈希值").Disabled(busy)
-			if a.opts.verify {
-				ui.Select(c, &a.opts.algorithm, []string{"MD5", "SHA-1", "SHA-256"}).Disabled(busy)
-			}
+			ui.Select(c, &a.opts.algorithm, []string{"MD5", "SHA-1", "SHA-256"}).Disabled(busy || !a.opts.verify)
 			ui.Checkbox(c, &a.opts.move, "移动处理后的文件").Disabled(busy)
 			if a.stop != nil {
 				if ui.Button(c, "停止处理").Width(112).Clicked() {

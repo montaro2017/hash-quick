@@ -111,7 +111,7 @@ func (r *fileRow) modify(o options) (err error) {
 	defer func() { err = errors.Join(err, f.Close()) }()
 	current, err := f.Stat()
 	if err != nil || !os.SameFile(info, current) || current.Size() != r.size {
-		return errors.New("文件已变化，请刷新")
+		return errors.New("文件已变化，请移除该行后重新添加")
 	}
 	p, err := inspect(f, current.Size(), format(r.path))
 	if err != nil {

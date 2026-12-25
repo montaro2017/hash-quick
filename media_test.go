@@ -144,11 +144,11 @@ func TestList(t *testing.T) {
 	if len(a.files) != 2 || a.files[1].path != "C.jpg" || a.selected.Len() != 0 {
 		t.Fatal("remove")
 	}
-	must(t, tt.Click("反选"))
+	tt.ClickAt(20, 72)
 	if a.files[0].checked || a.files[1].checked {
-		t.Fatal("invert")
+		t.Fatal("uncheck all after removal")
 	}
-	must(t, tt.Click("全选"))
+	tt.ClickAt(20, 72)
 	if !a.files[0].checked || !a.files[1].checked {
 		t.Fatal("select all")
 	}
@@ -156,6 +156,40 @@ func TestList(t *testing.T) {
 	tt.Key(0, ui.KeyDelete)
 	if len(a.files) != 1 || a.files[0].path != "C.jpg" {
 		t.Fatal("Delete")
+	}
+}
+
+func TestSpaceTogglesHighlightedRows(t *testing.T) {
+	first := &fileRow{path: "A.jpg", checked: true}
+	second := &fileRow{path: "B.jpg"}
+	third := &fileRow{path: "C.jpg"}
+	a := &app{files: []*fileRow{first, second, third}}
+	a.list.Selection = &a.selected
+	a.list.Key = func(i int) any { return a.files[i] }
+	tt := ui.NewTester(a.view, 1100, 700)
+	tt.Frame()
+	must(t, tt.Click("A.jpg"))
+	tt.Key(0, ui.KeySpace)
+	if first.checked || second.checked || third.checked {
+		t.Fatal("space should uncheck the highlighted row")
+	}
+	tt.Key(0, ui.KeySpace)
+	tt.Key(ui.Shift, ui.KeyDown)
+	tt.Key(0, ui.KeySpace)
+	if first.checked || !second.checked || third.checked || a.selected.Len() != 2 || !a.selected.Has(first) || !a.selected.Has(second) {
+		t.Fatal("space should invert only highlighted rows and preserve selection")
+	}
+	a.loading = true
+	tt.Key(0, ui.KeySpace)
+	if first.checked || !second.checked || third.checked {
+		t.Fatal("space changed rows while busy")
+	}
+	a.loading = false
+	a.selected.Clear()
+	tt.Frame()
+	tt.Key(0, ui.KeySpace)
+	if first.checked || !second.checked || third.checked {
+		t.Fatal("space changed rows without a selection")
 	}
 }
 
@@ -232,8 +266,8 @@ func TestAppendDirectory(t *testing.T) {
 	}
 	old := &fileRow{path: filepath.Join(dir, "已有.JPG")}
 	other := &fileRow{path: filepath.Join(t.TempDir(), "照片.png"), checked: true}
-	rows, _, _, msg := collectRows([]*fileRow{old, other}, nil, dir, false)
-	if len(rows) != 4 || rows[0] != old || rows[1] != other || old.checked || msg != "已添加 2 个文件" {
+	rows, msg := collectRows([]*fileRow{old, other}, []string{dir})
+	if len(rows) != 4 || rows[0] != old || rows[1] != other || old.checked || msg != "" {
 		t.Fatal(rows, msg)
 	}
 	for _, r := range rows[2:] {
@@ -241,8 +275,8 @@ func TestAppendDirectory(t *testing.T) {
 			t.Fatal(r)
 		}
 	}
-	rows, _, _, msg = collectRows(rows, nil, dir, false)
-	if len(rows) != 4 || msg != "已添加 0 个文件" {
+	rows, msg = collectRows(rows, []string{dir})
+	if len(rows) != 4 || msg != "" {
 		t.Fatal(rows, msg)
 	}
 	a := &app{files: rows, dir: dir}
@@ -253,7 +287,7 @@ func TestAppendDirectory(t *testing.T) {
 			t.Fatal(tt.Texts())
 		}
 	}
-	if tt.HasText(dir) || tt.HasText("选择目录") {
+	if tt.HasText("刷新") || tt.HasText(dir) || tt.HasText("选择目录") {
 		t.Fatal(tt.Texts())
 	}
 	a.selected.Add(old)
@@ -275,8 +309,8 @@ func TestMixedDrop(t *testing.T) {
 		must(t, os.WriteFile(p, nil, 0600))
 	}
 	old := &fileRow{path: first}
-	rows, _, _, msg := collectRows([]*fileRow{old}, []string{a, video, b, b, second}, "", false)
-	if len(rows) != 3 || rows[0] != old || old.checked || rows[1].path != video || rows[2].path != second || !rows[1].checked || !rows[2].checked || msg != "已添加 2 个文件" {
+	rows, msg := collectRows([]*fileRow{old}, []string{a, video, b, b, second})
+	if len(rows) != 3 || rows[0] != old || old.checked || rows[1].path != video || rows[2].path != second || !rows[1].checked || !rows[2].checked || msg != "" {
 		t.Fatal(rows, msg)
 	}
 }
