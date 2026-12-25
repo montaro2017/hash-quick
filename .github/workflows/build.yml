@@ -19,6 +19,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -27,12 +28,30 @@ jobs:
         run: go test ./...
       - name: Build portable executable
         run: go build -trimpath -ldflags="-H=windowsgui -s -w" -o dist/HashQuick.exe .
+      - name: Package executable and release notes
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $commit = git rev-parse --verify "refs/tags/$tag^{commit}"
+          if ($LASTEXITCODE -ne 0 -or $commit -ne (git rev-parse HEAD)) {
+            throw "Tag $tag does not match the build commit"
+          }
+          Compress-Archive -LiteralPath dist/HashQuick.exe -DestinationPath dist/HashQuick-windows-amd64.zip -Force
+          git tag --list $tag --format='%(contents)' | Set-Content dist/notes.md -Encoding utf8
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
           $tag = $env:GITHUB_REF_NAME
-          $archive = "dist/HashQuick-windows-amd64.zip"
-          Compress-Archive -LiteralPath dist/HashQuick.exe -DestinationPath $archive -Force
-          gh release create $tag $archive --repo $env:GITHUB_REPOSITORY --verify-tag --title "HashQuick $tag" --notes-from-tag
+          $draft = gh release view $tag --json isDraft --jq .isDraft 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --verify-tag --draft --title "HashQuick $tag" --notes-file dist/notes.md
+            if ($LASTEXITCODE -ne 0) { throw "Could not create draft for $tag" }
+          } elseif ($draft -ne 'true') {
+            Write-Host "$tag is already published. Leaving its assets unchanged."
+            exit 0
+          }
+          gh release upload $tag dist/HashQuick-windows-amd64.zip --clobber
+          if ($LASTEXITCODE -ne 0) { throw "Could not upload archive for $tag" }
+          gh release edit $tag --draft=false
